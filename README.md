@@ -10,9 +10,9 @@ Browser calculators for the methods taught in an undergraduate statistics degree
 | :-- | :-- |
 | Basics | Descriptive statistics, permutations and combinations, binomial, normal |
 | Relationships | Linear regression, correlation matrix, OLS diagnostics, logistic regression |
-| Inference | z-test, t-test, confidence interval (normal approximation) |
+| Inference | z-test, t-test, t confidence interval |
 | Applied | Index numbers, life table, Kaplan-Meier survival |
-| Advanced | Markov chain, time series, covariance and variance shares |
+| Advanced | Markov chain, time series, principal component analysis |
 
 ## Run it locally
 

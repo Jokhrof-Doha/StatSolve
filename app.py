@@ -129,6 +129,8 @@ def calc_ztest(sample_mean, pop_mean, pop_std, n):
 def _betainc(a, b, x, it=200):
     if x <= 0: return 0.0
     if x >= 1: return 1.0
+    # The continued fraction converges quickly only on this side of the mean
+    if x > (a+1)/(a+b+2): return 1 - _betainc(b, a, 1-x, it)
     lbeta = math.lgamma(a)+math.lgamma(b)-math.lgamma(a+b)
     front = math.exp(math.log(x)*a+math.log(1-x)*b-lbeta)/a
     f=1.0; c=1.0; d=1.0-(a+b)*x/(a+1)
@@ -143,14 +145,31 @@ def _betainc(a, b, x, it=200):
             d=1/d; f*=c*d
     return min(front*f,1.0)
 
+def _t_two_tailed(t, df):
+    """P(|T| >= |t|) for Student's t with df degrees of freedom."""
+    # Work with 1-x directly: it keeps its precision when t is close to 0
+    y = t*t/(df + t*t)
+    return min(max(1 - _betainc(0.5, df/2, y), 0.0), 1.0) if y < 0.5 else _betainc(df/2, 0.5, 1-y)
+
+def _t_critical(conf, df):
+    """t with P(-t < T < t) = conf, found by bisection."""
+    alpha = 1 - conf
+    lo, hi = 0.0, 1.0
+    while _t_two_tailed(hi, df) > alpha: hi *= 2
+    for _ in range(100):
+        mid = (lo+hi)/2
+        if _t_two_tailed(mid, df) > alpha: lo = mid
+        else: hi = mid
+    return (lo+hi)/2
+
 def calc_ttest(nums, pop_mean):
     n = len(nums)
     if n < 2: return {"error": "Need at least 2 observations."}
     pop_mean = float(pop_mean)
     xbar = statistics.mean(nums); s = statistics.stdev(nums)
     se = s / math.sqrt(n); t = (xbar - pop_mean) / se
-    df = n - 1; x = df/(df + t*t)
-    p = min(_betainc(df/2, 0.5, x), 1.0)
+    df = n - 1
+    p = _t_two_tailed(t, df)
     return {
         "sample_mean": safe(xbar), "sample_std": safe(s),
         "standard_error": safe(se), "t_statistic": safe(t),
@@ -163,14 +182,17 @@ def calc_ci(nums, conf):
     n = len(nums)
     if n < 2: return {"error": "Need at least 2 observations."}
     mean = statistics.mean(nums); se = statistics.stdev(nums) / math.sqrt(n)
-    z = {90: 1.645, 95: 1.96, 99: 2.576}.get(int(conf), 1.96)
-    margin = z * se
+    if not 0 < conf < 100: return {"error": "Confidence level must be between 0 and 100."}
+    df = n - 1
+    t = _t_critical(conf/100, df)
+    margin = t * se
     return {
         "sample_mean": safe(mean), "std_error": safe(se),
-        "confidence_level_%": conf, "z_critical": z,
+        "confidence_level_%": conf, "degrees_of_freedom": df, "t_critical": safe(t),
         "margin_of_error": safe(margin),
         "lower_bound": safe(mean - margin), "upper_bound": safe(mean + margin),
         "interval": f"({round(mean-margin,4)},  {round(mean+margin,4)})",
+        "note": "Uses the t distribution, because the population standard deviation is estimated from the sample.",
     }
 
 # ── 9. Index Numbers (AST 106) ───────────────────────────────────────────────
@@ -320,33 +342,61 @@ def calc_logistic(x_vals, y_vals, iterations=1000, lr=0.1):
     }
 
 # ── 15. PCA (AST 403) ────────────────────────────────────────────────────────
+def _eigen_symmetric(matrix, sweeps=100):
+    """Eigenvalues (largest first) and unit eigenvectors, by Jacobi rotations."""
+    k = len(matrix)
+    a = [row[:] for row in matrix]
+    v = [[1.0 if i == j else 0.0 for j in range(k)] for i in range(k)]
+    total = sum(x*x for row in a for x in row)
+    for _ in range(sweeps):
+        off = sum(a[i][j]**2 for i in range(k) for j in range(k) if i != j)
+        if off <= 1e-30*total: break
+        for p in range(k-1):
+            for q in range(p+1, k):
+                if a[p][q] == 0: continue
+                theta = (a[q][q]-a[p][p]) / (2*a[p][q])
+                t = math.copysign(1, theta) / (abs(theta)+math.hypot(theta, 1))
+                c = 1/math.hypot(t, 1); s = t*c
+                for i in range(k):
+                    a[i][p], a[i][q] = c*a[i][p]-s*a[i][q], s*a[i][p]+c*a[i][q]
+                for i in range(k):
+                    a[p][i], a[q][i] = c*a[p][i]-s*a[q][i], s*a[p][i]+c*a[q][i]
+                for i in range(k):
+                    v[i][p], v[i][q] = c*v[i][p]-s*v[i][q], s*v[i][p]+c*v[i][q]
+    order = sorted(range(k), key=lambda i: a[i][i], reverse=True)
+    values = [max(a[i][i], 0.0) for i in order]
+    vectors = []
+    for i in order:
+        vec = [v[r][i] for r in range(k)]
+        # The sign is arbitrary: make the largest coefficient positive
+        if max(vec, key=abs) < 0: vec = [-x for x in vec]
+        vectors.append(vec)
+    return values, vectors
+
 def calc_pca(datasets):
-    k = len(datasets); n = len(datasets[0])
-    for d in datasets:
-        if len(d) != n: return {"error": "All variables must have equal observations."}
-    # Center data
+    k = len(datasets)
+    if k < 2: return {"error": "Enter at least 2 variables, one per line."}
+    n = len(datasets[0])
+    if any(len(d) != n for d in datasets): return {"error": "All variables must have equal observations."}
+    if n < 2: return {"error": "Need at least 2 observations per variable."}
     means = [sum(d)/n for d in datasets]
-    centered = [[datasets[i][j]-means[i] for j in range(n)] for i in range(k)]
-    # Covariance matrix
-    cov = []
-    for i in range(k):
-        row = []
-        for j in range(k):
-            c = sum(centered[i][t]*centered[j][t] for t in range(n))/(n-1)
-            row.append(safe(c,4))
-        cov.append(row)
-    # Variances (diagonal = variance of each variable)
-    variances = [cov[i][i] for i in range(k)]
-    total_var = sum(variances)
-    prop_var = [safe(v/total_var*100,2) if total_var>0 else 0 for v in variances]
+    centered = [[x-means[i] for x in d] for i, d in enumerate(datasets)]
+    cov = [[sum(a*b for a, b in zip(ci, cj))/(n-1) for cj in centered] for ci in centered]
+    total_var = sum(cov[i][i] for i in range(k))
+    if total_var == 0: return {"error": "All variables are constant, so there is no variance to explain."}
+    eigenvalues, eigenvectors = _eigen_symmetric(cov)
+    prop = [v/total_var*100 for v in eigenvalues]
     return {
-        "covariance_matrix": cov,
-        "variable_variances": variances,
-        "proportion_of_variance_%": prop_var,
+        "covariance_matrix": [[safe(x, 4) for x in row] for row in cov],
+        "eigenvalues": [safe(v) for v in eigenvalues],
+        "proportion_of_variance_%": [safe(p, 2) for p in prop],
+        "cumulative_variance_%": [safe(sum(prop[:i+1]), 2) for i in range(k)],
+        "loadings": [[safe(x, 4) for x in vec] for vec in eigenvectors],
         "total_variance": safe(total_var),
         "n_variables": k,
         "n_observations": n,
-        "note": "Diagonal of cov matrix = variance per variable. Largest variance drives PC1.",
+        "note": "Based on the covariance matrix, so variables with larger units carry more weight. "
+                "Standardize them first if their scales differ. The sign of a component is arbitrary.",
     }
 
 # ── 16. Survival Analysis — Kaplan-Meier (AST 405) ──────────────────────────
