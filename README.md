@@ -17,8 +17,8 @@ Browser calculators for the methods taught in an undergraduate statistics degree
 ## Run it locally
 
 ```bash
-git clone https://github.com/Jokhrof-Doha/Statapp.git
-cd Statapp
+git clone https://github.com/Jokhrof-Doha/StatSolve.git
+cd StatSolve
 pip install -r requirements.txt
 python app.py
 ```
